@@ -52,7 +52,8 @@ const TR_EN = {
   "モルデント": "Mordent", "走句(第II鍵盤)": "Run (Manual II)", "エコー(鍵盤交替・第I鍵盤)": "Echo (Manual I)",
   "プラルトリラー": "Inverted mordent", "回音(グルペット)": "Turn (gruppetto)", "オクターヴ上の主音から": "From the octave tonic",
   "第3音からの開始": "Entry from the third", "同音反復の打鍵": "Repeated-note attack",
-  "減七の分散和音": "Diminished-7th arpeggio", "オルゲルプンクト": "Pedal point", "フェルマータ": "Fermata",
+  "減七の分散和音": "Diminished-7th arpeggio",
+  "減七の分散和音(上行)": "Diminished-7th arpeggio (rising)", "減七の分散和音(下行)": "Diminished-7th arpeggio (falling)", "オルゲルプンクト": "Pedal point", "フェルマータ": "Fermata",
   "逆オルゲルプンクト(上声保続)": "Inverted pedal point", "ゼクエンツ": "Sequence", "主題(ズビェクト)": "Subject",
   "属調の応答": "Answer at the fifth", "対唱": "Countersubject", "頭部動機のゼクエンツ": "Head-motif sequence",
   "ペダル(足鍵盤)の主題": "Subject in the pedal", "平行長調の主題": "Subject in relative major", "嬉遊部": "Episode",
@@ -479,11 +480,27 @@ const TOC_HEADS = [
   { tech: "第3音からの開始", deg: 2, fig: [[0, 2], [-1, 1], [0, 1], [1, 1], [0, 1]] },
   { tech: "同音反復の打鍵", deg: 4, fig: [[0, 1], [0, 1], [-1, 1], [0, 3]] },
 ];
+/* フェルマータの大和音。いずれも属機能に留まる(閉包性) */
+const TOC_FERMATAS = [
+  { label: "V7", pcs: [[7, 58], [11, 63], [2, 66], [5, 70], [7, 74]] },
+  { label: "viiº7", pcs: [[11, 58], [2, 63], [5, 66], [8, 70], [11, 74]] },
+  { label: "V7(♭9)", pcs: [[7, 58], [11, 63], [2, 66], [5, 70], [8, 74]] },
+];
+/* 逆オルゲルプンクトの和音表 */
+const TOC_PEDALS = [
+  { labels: ["i – iv6", "V7 – i"], pairs: [[[0, 3, 7], [5, 8, 0]], [[7, 11, 2], [0, 3, 7]]] },
+  { labels: ["i – VI", "iv6 – V"], pairs: [[[0, 3, 7], [8, 0, 3]], [[5, 8, 0], [7, 11, 2]]] },
+  { labels: ["i – iiº6", "V7 – i"], pairs: [[[0, 3, 7], [2, 5, 8]], [[7, 11, 2], [0, 3, 7]]] },
+];
 function buildToccataFugue(st) {
   if (st.key.mode === "major") st.key = { tonic: pcOf(st.key.tonic + 9), mode: "minor" }; // 平行短調へ
   st.tocCycle = st.tocCycle || 0;
   // 第1周は本歌取り(原型)、2周目以降は頭部動機を変奏する
   st.tocHead = st.tocCycle === 0 ? 0 : 1 + Math.floor(Math.random() * (TOC_HEADS.length - 1));
+  // 偏差オペレータが書き換える素材
+  st.tocArpDir = st.tocArpDir || 1;   // 減七分散の向き
+  st.tocFerm = st.tocFerm || 0;       // フェルマータの和音
+  st.tocPed = st.tocPed || 0;         // 逆オルゲルプンクトの和音表
   let firstLog = null;
   if (st.tocCycle > 0) {
     st.key = { tonic: pcOf(st.key.tonic + 7), mode: "minor" };
@@ -537,16 +554,17 @@ function buildToccataFugue(st) {
   // T3 減七の上行分散+ペダル
   {
     const ev = [{ off: 0, m: nearestPcMidi(tn, 38), d: 16, v: 0.95, ped: true }];
-    const d0 = nearestPcMidi(pcOf(tn + 11), 52);
-    for (let i = 0; i < 12; i++) ev.push({ off: i, m: d0 + 3 * i, d: 1, v: 0.85 });
-    ev.push({ off: 12, m: d0 + 36, d: 4, v: 0.9 });
-    M(ev, ["減七の分散和音", "オルゲルプンクト"], null, "viiº7", "D");
+    const up = st.tocArpDir > 0;
+    const d0 = nearestPcMidi(pcOf(tn + 11), up ? 52 : 88);
+    for (let i = 0; i < 12; i++) ev.push({ off: i, m: d0 + (up ? 3 : -3) * i, d: 1, v: 0.85 });
+    ev.push({ off: 12, m: d0 + (up ? 36 : -36), d: 4, v: 0.9 });
+    M(ev, [up ? "減七の分散和音(上行)" : "減七の分散和音(下行)", "オルゲルプンクト"], null, "viiº7", "D");
   }
   // T4 属七の大和音(フェルマータ)
   {
     const ev = [{ off: 0, m: nearestPcMidi(pcOf(tn + 7), 40), d: 16, v: 0.95, ped: true }];
-    [[7, 58], [11, 63], [2, 66], [5, 70], [7, 74]].forEach(([p, r]) => ev.push({ off: 0, m: nearestPcMidi(pcOf(p + tn), r), d: 16, v: 0.68 }));
-    M(ev, ["フェルマータ"], null, "V7", "D");
+    TOC_FERMATAS[st.tocFerm].pcs.forEach(([p, r]) => ev.push({ off: 0, m: nearestPcMidi(pcOf(p + tn), r), d: 16, v: 0.68 }));
+    M(ev, ["フェルマータ"], null, TOC_FERMATAS[st.tocFerm].label, "D");
   }
   // T5 解決
   {
@@ -556,13 +574,13 @@ function buildToccataFugue(st) {
   }
   // T6-7 逆オルゲルプンクト音型
   const topT = nearestPcMidi(tn, 81);
-  [[[0, 3, 7], [5, 8, 0]], [[7, 11, 2], [0, 3, 7]]].forEach((pair, mi) => {
+  TOC_PEDALS[st.tocPed].pairs.forEach((pair, mi) => {
     const ev = [{ off: 0, m: nearestPcMidi(tn, 33), d: 16, v: 0.85, ped: true }];
     pair.forEach((pcsRel, hi) => {
       const bots = pcsRel.map((p, i) => nearestPcMidi(pcOf(p + tn), [60, 64, 67][i]));
       [topT, bots[0], topT, bots[1], topT, bots[2], topT, bots[1]].forEach((n, i) => ev.push({ off: hi * 8 + i, m: n, d: 1, v: 0.72 }));
     });
-    M(ev, ["逆オルゲルプンクト(上声保続)"], mi === 0 ? GLOSS.pedal() : null, mi === 0 ? "i – iv6" : "V7 – i", "D");
+    M(ev, ["逆オルゲルプンクト(上声保続)"], mi === 0 ? GLOSS.pedal() : null, TOC_PEDALS[st.tocPed].labels[mi], "D");
   });
   // T8 下行ゼクエンツ走句
   {
@@ -861,6 +879,11 @@ const BOU_B = [2, 6, 2, 5, 0, 3, 4, 0, 3, 4, 4, 0];
 function buildBourree(st) {
   if (st.key.mode === "major") st.key = { tonic: pcOf(st.key.tonic + 9), mode: "minor" };
   st.bouSec = st.bouSec || 0; // 0:A 1:A' 2:B 3:B'
+  // 偏差オペレータが書き換える素材。定数のままだと永久に同じ筋を辿る
+  st.bouA = st.bouA || [...BOU_A];
+  st.bouB = st.bouB || [...BOU_B];
+  st.bouPedAt = st.bouPedAt || "head";   // 保続音を置く位置
+  st.bouTenthAt = st.bouTenthAt == null ? 2 : st.bouTenthAt; // 10度平行を置く小節
   const k = st.key, tn = k.tonic;
   const sH = [0, 2, 3, 5, 7, 8, 11].map((x) => pcOf(x + tn)); // 和声的短音階
   const sN = [0, 2, 3, 5, 7, 8, 10].map((x) => pcOf(x + tn));
@@ -880,7 +903,7 @@ function buildBourree(st) {
   }
 
   const sec = st.bouSec % 4;
-  const plan = sec < 2 ? BOU_A : BOU_B;
+  const plan = sec < 2 ? st.bouA : st.bouB;
   const isRepeat = sec === 1 || sec === 3; // 反復はドゥーブル(装飾変奏)で返す
   const scale = sN;
   const topRef = 76, bassRef = 45;
@@ -908,7 +931,7 @@ function buildBourree(st) {
     const ev = [];
     const isLast = bi === plan.length - 1;
     const techs = [];
-    const tenths = bi % 4 === 2 && !isLast; // 10度平行で降りる小節
+    const tenths = bi % 4 === st.bouTenthAt && !isLast; // 10度平行で降りる小節
     // 属和音だけ和声的短音階(導音を上げてVを長三和音に)。III・VI・VIIは自然短音階のまま
     const chS = deg === 4 ? sH : sN;
     let bassRoot = stepFrom(nearestPcMidi(tn, bassRef), deg, chS);
@@ -987,7 +1010,11 @@ function buildBourree(st) {
     prevTop = cur;
 
     // --- 保続音:開放弦を8分の裏で打つ(A段の前半とB段の終盤)
-    const usePedal = (sec < 2 && bi < 4) || (sec >= 2 && bi >= plan.length - 4);
+    const usePedal =
+      st.bouPedAt === "none" ? false
+      : st.bouPedAt === "tail" ? bi >= plan.length - 4
+      : st.bouPedAt === "mid" ? bi >= 2 && bi < 6
+      : (sec < 2 && bi < 4) || (sec >= 2 && bi >= plan.length - 4);
     if (usePedal) {
       for (let i = 1; i < 8; i += 2) ev.push({ off: i * 2, m: pedal, d: 2, v: 0.5 });
       techs.push("保続音(開放弦)");
@@ -1130,50 +1157,22 @@ function symSeqDist(a, b) {
   for (let i = 0; i < L; i++) if (a[i] !== b[i]) d++;
   return d / L;
 }
-/* 音度列の距離。主音基準に正規化済みの半音数を比べ、オクターヴ違いは半分に数える */
-function degSeqDist(a, b) {
-  if (!a || !b) return 1;
-  const L = Math.max(a.length, b.length);
-  if (!L) return 0;
-  let d = 0;
-  for (let i = 0; i < L; i++) {
-    const x = a[i], y = b[i];
-    if (x == null && y == null) continue;
-    if (x == null || y == null) { d += 1; continue; }
-    if (x === y) continue;
-    d += (x - y) % 12 === 0 ? 0.5 : 1;
-  }
-  return d / L;
-}
 /* 1サイクルを構造として写し取る。調は主音基準に畳んで移調不変にする
    — トッカータは毎周5度上がるので、生の音高では調が動いただけで誤差が出る。
-   輪郭も音高そのものではなく上行/下行/保続の記号にする。実測で、半音数のまま
-   持つと表層の乱数が予測誤差の96%を占め、構造の固着が見えなくなった。 */
-const dirSym = (a, b) => (a == null || b == null ? "." : b > a ? "u" : b < a ? "d" : "-");
+   音符の輪郭は取らない。この機関は音型の中の音の上下を設計上あえて毎回乱数で
+   決めており、オペレータが動かせない量で誤差枠が埋まってしまう。実測では、
+   輪郭を4分音符ごとに取るとブーレの偏差が200ステップで3回、小節ごとに粗くすると
+   標本が減って分散が増え1回まで落ちた。聴き手が予測しているのは和声の筋と
+   音型の種類のほうで、そこはオペレータが実際に書き換えられる。 */
 function cycleSnapshot(measures, key) {
-  const tn = key ? key.tonic : 0;
-  const harmony = [], figuration = [], contour = [];
-  const tops = [], lows = [];
+  const harmony = [], figuration = [];
   measures.forEach((m) => {
     // 変奏番号のような通し番号はラベルから外す。数字が入ると毎回別物に見えてしまう
     const label = m.disp ? m.disp.label : (m.chords || []).map((c) => c.roman).join("–");
     harmony.push(String(label).replace(/[0-9０-９]+/g, "#"));
     figuration.push((m.techs || []).join(","));
-    if (m.events && m.events.length) {
-      for (let q = 0; q < 4; q++) {
-        const ns = m.events.filter((e) => e.off >= q * 4 && e.off < (q + 1) * 4).map((e) => e.m);
-        tops.push(ns.length ? Math.max(...ns) - tn : null);
-        lows.push(ns.length ? Math.min(...ns) - tn : null);
-      }
-    } else if (m.chords && m.chords.length) {
-      m.chords.forEach((c) => {
-        tops.push(c.pcs && c.pcs.length ? pcOf(c.pcs[c.pcs.length - 1] - tn) : null);
-        lows.push(c.bassPc == null ? null : pcOf(c.bassPc - tn));
-      });
-    }
   });
-  for (let i = 1; i < tops.length; i++) contour.push(dirSym(tops[i - 1], tops[i]) + dirSym(lows[i - 1], lows[i]));
-  return { harmony, figuration, contour };
+  return { harmony, figuration };
 }
 
 /* 予測器。ここが様式の本質を担う(仕様書§1.2)
@@ -1198,15 +1197,106 @@ const cyclesPerStep = (gm) => (gm === "bourree" ? 4 : 1);
    記述できず、実測でも誤差0.504・反復固定100%と制御が意味をなさなかった。
    そもそも変奏型を7種から直前と違うものだけ選ぶ既存の機構が既に働いている。 */
 const devApplies = (gm) => gm !== "passacaglia";
-function makeBachDeviation(getMode, getSnapshot, onLog) {
+/* 偏差オペレータ(仕様書§4)。4条件を満たすように書く:
+   局所性 — 1回で書き換えるのは素材の1割程度まで
+   可聴性 — 距離が測れる量だけ動くこと
+   閉包性 — 結果が様式の合法な空間に留まること。段の終止和音には手を出さない
+   非決定性 — 同じ状態から複数の結果があり得ること
+   汎用オペレータ表ではなく、この様式自身の語彙(機能和声の代理、音型の差し替え、
+   保続音の位置)を使う。閉包性を最初から満たせるうえ、解説文が既にある。 */
+const DEG_BY_FUNC = { T: [0, 2, 5], S: [1, 3], D: [4, 6] };
+const FUNC_OF_DEG = { 0: "T", 1: "S", 2: "T", 3: "S", 4: "D", 5: "T", 6: "D" };
+const DEG_ROMAN = ["i", "iiº", "III", "iv", "V", "VI", "VII"];
+const pick = (a) => a[Math.floor(Math.random() * a.length)];
+function bachOperators(getMode, getMusic) {
+  const isBou = () => getMode() === "bourree";
+  const isToc = () => getMode() === "toccata";
+  return [
+    {
+      name: "SUBSTITUTE",
+      weight: () => (isBou() ? 4 : 0),
+      apply: () => {
+        const st = getMusic();
+        if (!st || !st.bouA) return null;
+        const which = Math.random() < 0.5 ? "bouA" : "bouB";
+        const plan = st[which];
+        // 段の開始と終止は形式の柱なので触らない(閉包性)
+        const i = 1 + Math.floor(Math.random() * (plan.length - 2));
+        const alt = DEG_BY_FUNC[FUNC_OF_DEG[plan[i]]].filter((d) => d !== plan[i]);
+        if (!alt.length) return null;
+        const from = plan[i], to = pick(alt);
+        plan[i] = to;
+        return `${which === "bouA" ? "A" : "B"}段 第${i + 1}小節 ${DEG_ROMAN[from]} → ${DEG_ROMAN[to]}(同じ機能の代理和音)`;
+      },
+    },
+    {
+      name: "PEDAL",
+      weight: () => (isBou() ? 1 : 0),
+      apply: () => {
+        const st = getMusic();
+        if (!st) return null;
+        const opts = ["head", "tail", "mid", "none"].filter((o) => o !== st.bouPedAt);
+        const to = pick(opts);
+        st.bouPedAt = to;
+        const NM = { head: "前半", tail: "後半", mid: "中間", none: "なし" };
+        return `開放弦の保続音を${NM[to]}へ`;
+      },
+    },
+    {
+      name: "TENTHS",
+      weight: () => (isBou() ? 1 : 0),
+      apply: () => {
+        const st = getMusic();
+        if (!st) return null;
+        const opts = [0, 1, 2, 3].filter((o) => o !== st.bouTenthAt);
+        const to = pick(opts);
+        st.bouTenthAt = to;
+        return `10度平行の位置を4小節目ごとの第${to + 1}小節へ`;
+      },
+    },
+    {
+      name: "ARPEGGIO",
+      weight: () => (isToc() ? 2 : 0),
+      apply: () => {
+        const st = getMusic();
+        if (!st) return null;
+        st.tocArpDir = -(st.tocArpDir || 1);
+        return `減七の分散を${st.tocArpDir > 0 ? "上行" : "下行"}へ`;
+      },
+    },
+    {
+      name: "FERMATA",
+      weight: () => (isToc() ? 2 : 0),
+      apply: () => {
+        const st = getMusic();
+        if (!st) return null;
+        const opts = TOC_FERMATAS.map((_, i) => i).filter((i) => i !== st.tocFerm);
+        st.tocFerm = pick(opts);
+        return `フェルマータの大和音を ${TOC_FERMATAS[st.tocFerm].label} へ`;
+      },
+    },
+    {
+      name: "INVPEDAL",
+      weight: () => (isToc() ? 2 : 0),
+      apply: () => {
+        const st = getMusic();
+        if (!st) return null;
+        const opts = TOC_PEDALS.map((_, i) => i).filter((i) => i !== st.tocPed);
+        st.tocPed = pick(opts);
+        return `逆オルゲルプンクトの和声を ${TOC_PEDALS[st.tocPed].labels.join(" / ")} へ`;
+      },
+    },
+  ];
+}
+function makeBachDeviation(getMode, getSnapshot, onLog, getMusic) {
   return createDeviationEngine({
-    tracks: ["harmony", "figuration", "contour"],
+    tracks: ["harmony", "figuration"],
     getSnapshot,
-    distance: (t, a, b) => (t === "contour" ? degSeqDist(a, b) : symSeqDist(a, b)),
+    distance: (t, a, b) => symSeqDist(a, b),
     // 和声の筋が骨格、音型は装飾寄り(仕様書§3.2の目安に従う)
-    salience: { harmony: 1.2, figuration: 0.9, contour: 0.7 },
+    salience: { harmony: 1.2, figuration: 1.0 },
     predictor: bachPredictor(getMode),
-    operators: [], // 第1段階では素材を書き換えない
+    operators: bachOperators(getMode, getMusic),
     params: { targetSurprise: 0.09, tau: 6 }, // 仕様書§2の無限バッハ機関の推奨初期値
     onLog,
   });
@@ -1592,8 +1682,8 @@ export default function BachPerpetuumMobile() {
   playingRef.current = playing;
   const devRef = useRef(null);      // 偏差機関の本体
   const devTelRef = useRef(null);   // 直近のテレメトリ(描画は小節境界でまとめて反映)
-  const devSnapRef = useRef({ harmony: [], figuration: [], contour: [] });
-  const devAccRef = useRef({ n: 0, snap: { harmony: [], figuration: [], contour: [] } });
+  const devSnapRef = useRef({ harmony: [], figuration: [] });
+  const devPendingRef = useRef(null);
 
   /* ---------- 音源:物理モデル再生系 ---------- */
   const ensureAudio = useCallback(() => {
@@ -2124,27 +2214,39 @@ export default function BachPerpetuumMobile() {
 
   /* 1サイクル生成し、偏差機関に1ステップ回させる。
      サイクル境界は genNextPhrase の1回分 — 聴き手が「また来た」と感じる単位 */
-  function genCycle(st) {
-    const before = st.queue.length;
-    const keyAtStart = { ...st.key };
-    genNextPhrase(st);
-    const made = st.queue.slice(before);
-    if (!made.length || !devRef.current) return;
+  /* 制御器に渡す観測窓。生成そのものをここで行う ——
+     モジュールは「オペレータを適用してから素材を写す」順で動くので、
+     生成を外で済ませてしまうと制御器は自分が起こした変化を観測できない */
+  function devSnapshot() {
+    const st = devPendingRef.current;
+    if (!st) return devSnapRef.current;
     const gm = settingsRef.current.genMode;
-    if (!devApplies(gm)) { devTelRef.current = null; return; }
-    const snap = cycleSnapshot(made, keyAtStart);
-    // 形式上の一巡が揃うまで溜めてから1ステップ回す
-    const acc = devAccRef.current;
-    ["harmony", "figuration", "contour"].forEach((k) => acc.snap[k].push(...snap[k]));
-    acc.n++;
-    if (acc.n < cyclesPerStep(gm)) return;
-    devSnapRef.current = acc.snap;
-    devAccRef.current = { n: 0, snap: { harmony: [], figuration: [], contour: [] } };
+    const merged = { harmony: [], figuration: [] };
+    for (let i = 0; i < cyclesPerStep(gm); i++) {
+      const before = st.queue.length;
+      const keyAtStart = { ...st.key };
+      genNextPhrase(st);
+      const made = st.queue.slice(before);
+      if (!made.length) break;
+      const one = cycleSnapshot(made, keyAtStart);
+      ["harmony", "figuration"].forEach((k) => merged[k].push(...one[k]));
+    }
+    if (!merged.harmony.length) return devSnapRef.current; // 終止後は前の姿を返す
+    devSnapRef.current = merged;
+    return merged;
+  }
+
+  function genCycle(st) {
+    const gm = settingsRef.current.genMode;
+    if (!devRef.current || !devApplies(gm)) { genNextPhrase(st); return; }
+    devPendingRef.current = st;
     try {
       devTelRef.current = devRef.current.step({ genMode: gm });
     } catch (e) {
       devTelRef.current = null;
+      if (st.queue.length === 0) genNextPhrase(st); // 失敗しても音は止めない
     }
+    devPendingRef.current = null;
   }
 
   /* ---------- 小節スケジューラ ---------- */
@@ -2284,11 +2386,20 @@ export default function BachPerpetuumMobile() {
     // 偏差機関(観測のみ)。素材は書き換えず、慣れと予測誤差だけを測る
     devRef.current = makeBachDeviation(
       () => settingsRef.current.genMode,
-      () => devSnapRef.current
+      devSnapshot,
+      (entry) => {
+        // 偏差はそのまま楽典実況の一行になる(仕様書§7)
+        const st2 = stRef.current;
+        pushLog(
+          { title: isJa() ? `偏差:${entry.op}` : `Deviation: ${entry.op}`, body: entry.text },
+          st2 ? st2.measureNo : 0,
+          st2 ? keyName(st2.key) : ""
+        );
+      },
+      () => stRef.current
     );
     devTelRef.current = null;
-    devSnapRef.current = { harmony: [], figuration: [], contour: [] };
-    devAccRef.current = { n: 0, snap: { harmony: [], figuration: [], contour: [] } };
+    devSnapRef.current = { harmony: [], figuration: [] };
     setDev(null);
     setLogs([]);
     setEnding(false);
@@ -2588,7 +2699,6 @@ export default function BachPerpetuumMobile() {
                   if (devRef.current) {
                     devRef.current.reset();
                     devTelRef.current = null;
-                    devAccRef.current = { n: 0, snap: { harmony: [], figuration: [], contour: [] } };
                     setDev(null);
                   }
                   if (v === "aria" && playing && stRef.current) pushLog(GLOSS.aria(), stRef.current.measureNo, keyName(stRef.current.key));
@@ -2979,7 +3089,7 @@ function DeviationReadout({ dev, target }) {
       <span style={S.devItem}>
         <span>{ja ? "齢" : "age"}</span>
         <span style={S.devNum}>
-          {ja ? "和声" : "harm"} {dev.ages.harmony} · {ja ? "音型" : "fig"} {dev.ages.figuration} · {ja ? "輪郭" : "cont"} {dev.ages.contour}
+          {ja ? "和声" : "harm"} {dev.ages.harmony} · {ja ? "音型" : "fig"} {dev.ages.figuration}
         </span>
       </span>
       {dev.freeze > 0 && <span style={S.devFlag}>{ja ? `反復固定 あと${dev.freeze}` : `freeze ${dev.freeze}`}</span>}
