@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback } from "react";
 import * as Tone from "tone";
+import { createDeviationEngine, Predictor } from "./deviation-core.js";
 
 /* ============================================================
    BACH PERPETUUM MOBILE — 無限バッハ機関
@@ -1010,6 +1011,107 @@ function buildBourree(st) {
 }
 
 /* ============================================================
+   偏差機関の接続(第1段階:観測のみ。素材は書き換えない)
+   ------------------------------------------------------------
+   サイクルは genNextPhrase の1回分 — この機関で聴き手が「また来た」と
+   感じる単位。トラックは音符ではなく構造に取る。音符の高さで測ると、
+   表層の乱数が誤差として数えられてしまい、実際に固着している和声の筋を
+   制御器が「もう十分変化している」と誤認する(実測:音高距離0.42〜0.70に対し
+   構造距離0.00〜0.03)。
+   ============================================================ */
+/* 記号列の距離。長さが違うサイクル同士でも飽和させない
+   (Distance.binary/pitchSeq は長さ不一致で1を返すので、可変長のここでは使えない) */
+function symSeqDist(a, b) {
+  if (!a || !b) return 1;
+  const L = Math.max(a.length, b.length);
+  if (!L) return 0;
+  let d = 0;
+  for (let i = 0; i < L; i++) if (a[i] !== b[i]) d++;
+  return d / L;
+}
+/* 音度列の距離。主音基準に正規化済みの半音数を比べ、オクターヴ違いは半分に数える */
+function degSeqDist(a, b) {
+  if (!a || !b) return 1;
+  const L = Math.max(a.length, b.length);
+  if (!L) return 0;
+  let d = 0;
+  for (let i = 0; i < L; i++) {
+    const x = a[i], y = b[i];
+    if (x == null && y == null) continue;
+    if (x == null || y == null) { d += 1; continue; }
+    if (x === y) continue;
+    d += (x - y) % 12 === 0 ? 0.5 : 1;
+  }
+  return d / L;
+}
+/* 1サイクルを構造として写し取る。調は主音基準に畳んで移調不変にする
+   — トッカータは毎周5度上がるので、生の音高では調が動いただけで誤差が出る。
+   輪郭も音高そのものではなく上行/下行/保続の記号にする。実測で、半音数のまま
+   持つと表層の乱数が予測誤差の96%を占め、構造の固着が見えなくなった。 */
+const dirSym = (a, b) => (a == null || b == null ? "." : b > a ? "u" : b < a ? "d" : "-");
+function cycleSnapshot(measures, key) {
+  const tn = key ? key.tonic : 0;
+  const harmony = [], figuration = [], contour = [];
+  const tops = [], lows = [];
+  measures.forEach((m) => {
+    // 変奏番号のような通し番号はラベルから外す。数字が入ると毎回別物に見えてしまう
+    const label = m.disp ? m.disp.label : (m.chords || []).map((c) => c.roman).join("–");
+    harmony.push(String(label).replace(/[0-9０-９]+/g, "#"));
+    figuration.push((m.techs || []).join(","));
+    if (m.events && m.events.length) {
+      for (let q = 0; q < 4; q++) {
+        const ns = m.events.filter((e) => e.off >= q * 4 && e.off < (q + 1) * 4).map((e) => e.m);
+        tops.push(ns.length ? Math.max(...ns) - tn : null);
+        lows.push(ns.length ? Math.min(...ns) - tn : null);
+      }
+    } else if (m.chords && m.chords.length) {
+      m.chords.forEach((c) => {
+        tops.push(c.pcs && c.pcs.length ? pcOf(c.pcs[c.pcs.length - 1] - tn) : null);
+        lows.push(c.bassPc == null ? null : pcOf(c.bassPc - tn));
+      });
+    }
+  });
+  for (let i = 1; i < tops.length; i++) contour.push(dirSym(tops[i - 1], tops[i]) + dirSym(lows[i - 1], lows[i]));
+  return { harmony, figuration, contour };
+}
+
+/* 予測器。ここが様式の本質を担う(仕様書§1.2)
+   ブーレは二部形式なので「4サイクル前の同じ段位置」が期待値になる。
+   トッカータとパッサカリアは同じ型のセクションが巡ってくるので直前が期待値。
+   和音様式は直近4回の多数決 — 「戻ってくるはず」を表す。 */
+const bachPredictor = (getMode) => {
+  const rec4 = Predictor.recurrence(4);
+  return (history) => (getMode() === "aria" || getMode() === "prelude" || getMode() === "invention"
+    ? rec4(history)
+    : history[0]);
+};
+/* 制御器1ステップあたりの生成回数。
+   反復の単位がラグ1に来るようサイクルを取る — モジュールは齢の判定を
+   常に「直前のサイクルと違うか」で行うため(deviation-core.js:265)、
+   ラグ4で戻ってくる形式をそのまま渡すと慣れが永久に0になる。
+   ブーレは二部形式なのでAABBの一巡をひとつのサイクルとして束ねる。 */
+const cyclesPerStep = (gm) => (gm === "bourree" ? 4 : 1);
+/* パッサカリアには被せない。
+   この様式は低音主題が不変であること(慣れの飽和)と、変奏の音型が毎回必ず
+   変わること(novelty保証)の二本立てで成立している。スカラーの予測誤差ひとつでは
+   記述できず、実測でも誤差0.504・反復固定100%と制御が意味をなさなかった。
+   そもそも変奏型を7種から直前と違うものだけ選ぶ既存の機構が既に働いている。 */
+const devApplies = (gm) => gm !== "passacaglia";
+function makeBachDeviation(getMode, getSnapshot, onLog) {
+  return createDeviationEngine({
+    tracks: ["harmony", "figuration", "contour"],
+    getSnapshot,
+    distance: (t, a, b) => (t === "contour" ? degSeqDist(a, b) : symSeqDist(a, b)),
+    // 和声の筋が骨格、音型は装飾寄り(仕様書§3.2の目安に従う)
+    salience: { harmony: 1.2, figuration: 0.9, contour: 0.7 },
+    predictor: bachPredictor(getMode),
+    operators: [], // 第1段階では素材を書き換えない
+    params: { targetSurprise: 0.09, tau: 6 }, // 仕様書§2の無限バッハ機関の推奨初期値
+    onLog,
+  });
+}
+
+/* ============================================================
    MIDI書き出し(SMF format 1)/録画フレーム描画/ダウンロード
    ============================================================ */
 function exportMidi(events) {
@@ -1362,6 +1464,7 @@ export default function BachPerpetuumMobile() {
     lang: "ja", // 表示言語 ja | en
   });
   const [analysis, setAnalysis] = useState(null);
+  const [dev, setDev] = useState(null); // 偏差機関のテレメトリ
   const [logs, setLogs] = useState([]);
   const [active, setActive] = useState([]);
   const [tuning, setTuning] = useState(null); // null | 0..1(調律=波形レンダリング進捗)
@@ -1386,6 +1489,10 @@ export default function BachPerpetuumMobile() {
   const silentRef = useRef(null);
   const playingRef = useRef(false);
   playingRef.current = playing;
+  const devRef = useRef(null);      // 偏差機関の本体
+  const devTelRef = useRef(null);   // 直近のテレメトリ(描画は小節境界でまとめて反映)
+  const devSnapRef = useRef({ harmony: [], figuration: [], contour: [] });
+  const devAccRef = useRef({ n: 0, snap: { harmony: [], figuration: [], contour: [] } });
 
   /* ---------- 音源:物理モデル再生系 ---------- */
   const ensureAudio = useCallback(() => {
@@ -1914,18 +2021,43 @@ export default function BachPerpetuumMobile() {
     Object.keys(tickMap).forEach((k) => drawTick(tickMap[k], time + k * six));
   }
 
+  /* 1サイクル生成し、偏差機関に1ステップ回させる。
+     サイクル境界は genNextPhrase の1回分 — 聴き手が「また来た」と感じる単位 */
+  function genCycle(st) {
+    const before = st.queue.length;
+    const keyAtStart = { ...st.key };
+    genNextPhrase(st);
+    const made = st.queue.slice(before);
+    if (!made.length || !devRef.current) return;
+    const gm = settingsRef.current.genMode;
+    if (!devApplies(gm)) { devTelRef.current = null; return; }
+    const snap = cycleSnapshot(made, keyAtStart);
+    // 形式上の一巡が揃うまで溜めてから1ステップ回す
+    const acc = devAccRef.current;
+    ["harmony", "figuration", "contour"].forEach((k) => acc.snap[k].push(...snap[k]));
+    acc.n++;
+    if (acc.n < cyclesPerStep(gm)) return;
+    devSnapRef.current = acc.snap;
+    devAccRef.current = { n: 0, snap: { harmony: [], figuration: [], contour: [] } };
+    try {
+      devTelRef.current = devRef.current.step({ genMode: gm });
+    } catch (e) {
+      devTelRef.current = null;
+    }
+  }
+
   /* ---------- 小節スケジューラ ---------- */
   const onMeasure = useCallback((time) => {
     const st = stRef.current;
     if (!st || st.stopped) return;
-    if (st.queue.length === 0) genNextPhrase(st);
+    if (st.queue.length === 0) genCycle(st);
     const meas = st.queue.shift();
     st.measureNo++;
     const measureSec = Tone.Time("1m").toSeconds();
     const six = measureSec / 16;
 
     // 次小節を先読み(終止後は生成しない)
-    if (st.queue.length === 0 && !st.finalMade) genNextPhrase(st);
+    if (st.queue.length === 0 && !st.finalMade) genCycle(st);
     const nextMeas = st.queue[0] || null;
     // 解説の先出し:次小節の解説を今の小節頭で表示(読む時間を1小節ぶん確保)
     if (nextMeas) {
@@ -1955,6 +2087,7 @@ export default function BachPerpetuumMobile() {
         setAnalysis(an);
         if (meas.log && !meas.logShown) pushLog(meas.log, st.measureNo, keyName(meas.disp.key));
         if (meas.log2 && !meas.log2Shown) pushLog(meas.log2, st.measureNo, keyName(meas.disp.key));
+        setDev(devTelRef.current);
       }, time);
       const onLute = isLuteMode(settingsRef.current.genMode);
       const tickMap = {};
@@ -1979,6 +2112,7 @@ export default function BachPerpetuumMobile() {
       setAnalysis(an);
       if (meas.log && !meas.logShown) pushLog(meas.log, st.measureNo, kN);
       if (meas.log2 && !meas.log2Shown) pushLog(meas.log2, st.measureNo, kN);
+      setDev(devTelRef.current);
     }, time);
 
     if (meas.finalChord) {
@@ -2046,6 +2180,15 @@ export default function BachPerpetuumMobile() {
       finalMade: false,
       stopped: false,
     };
+    // 偏差機関(観測のみ)。素材は書き換えず、慣れと予測誤差だけを測る
+    devRef.current = makeBachDeviation(
+      () => settingsRef.current.genMode,
+      () => devSnapRef.current
+    );
+    devTelRef.current = null;
+    devSnapRef.current = { harmony: [], figuration: [], contour: [] };
+    devAccRef.current = { n: 0, snap: { harmony: [], figuration: [], contour: [] } };
+    setDev(null);
     setLogs([]);
     setEnding(false);
     midiRef.current = [];
@@ -2223,6 +2366,7 @@ export default function BachPerpetuumMobile() {
                   <span key={i} style={S.chip}>{tr(t)}</span>
                 ))}
               </div>
+              {dev && <DeviationReadout dev={dev} target={0.09} />}
             </div>
           ) : (
             <div style={S.idle}>{tUI("idleMain")}</div>
@@ -2339,6 +2483,13 @@ export default function BachPerpetuumMobile() {
                   const swapInst = isLuteMode(v) !== isLuteMode(settings.genMode);
                   setS({ genMode: v });
                   if (stRef.current) stRef.current.queue = [];
+                  // 様式が変われば素材の型も予測器も変わる。履歴を引き継ぐと誤差が嘘になる
+                  if (devRef.current) {
+                    devRef.current.reset();
+                    devTelRef.current = null;
+                    devAccRef.current = { n: 0, snap: { harmony: [], figuration: [], contour: [] } };
+                    setDev(null);
+                  }
                   if (v === "aria" && playing && stRef.current) pushLog(GLOSS.aria(), stRef.current.measureNo, keyName(stRef.current.key));
                   // チェンバロ↔リュートは弦そのものが違うので張り替える
                   if (swapInst && playing) {
@@ -2700,6 +2851,44 @@ function KeyboardViz({ organ, lute, queueRef, activeRef, analysisRef }) {
   return <canvas ref={ref} style={{ width: "100%", display: "block" }} />;
 }
 
+/* ---------- 偏差機関のテレメトリ表示(仕様書§7) ---------- */
+function DeviationReadout({ dev, target }) {
+  const S = styles;
+  const meter = (label, v, max, color) => (
+    <span style={S.devItem}>
+      <span>{label}</span>
+      <span style={S.devBar}>
+        <span style={{ display: "block", height: "100%", width: `${Math.min(100, (v / max) * 100)}%`, background: color }} />
+      </span>
+      <span style={S.devNum}>{v.toFixed(3)}</span>
+    </span>
+  );
+  const ja = isJa();
+  return (
+    <div style={S.devRow}>
+      <span style={S.devLabel}>{ja ? "偏差機関 — DEVIATION(観測)" : "DEVIATION ENGINE (observing)"}</span>
+      {meter(ja ? "慣れ" : "familiarity", dev.familiarity, 1, "#c8a24a")}
+      {meter(ja ? "予測誤差" : "surprise", dev.surprise, Math.max(target * 2, 0.02), "#5b7f6e")}
+      {meter(ja ? "興味" : "interest", dev.interest, 1, "#a4432f")}
+      <span style={S.devItem}>
+        <span>{ja ? "目標" : "target"}</span>
+        <span style={S.devNum}>{target.toFixed(3)}</span>
+      </span>
+      {/* トラックごとの安定度。合成値より、どの層が固まっているかのほうが読める */}
+      <span style={S.devItem}>
+        <span>{ja ? "齢" : "age"}</span>
+        <span style={S.devNum}>
+          {ja ? "和声" : "harm"} {dev.ages.harmony} · {ja ? "音型" : "fig"} {dev.ages.figuration} · {ja ? "輪郭" : "cont"} {dev.ages.contour}
+        </span>
+      </span>
+      {dev.freeze > 0 && <span style={S.devFlag}>{ja ? `反復固定 あと${dev.freeze}` : `freeze ${dev.freeze}`}</span>}
+      {dev.saturated && (
+        <span style={S.devWarn}>{ja ? "偏差オペレータ不足" : "operators saturated"}</span>
+      )}
+    </div>
+  );
+}
+
 /* ---------- 鍵盤(チェンバロ配色:白鍵が黒/黒鍵が白) ---------- */
 function Keyboard({ active }) {
   const lo = 36, hi = 96;
@@ -2817,6 +3006,22 @@ const styles = {
     color: "#cdb98a", background: "rgba(200,162,74,0.07)",
   },
   idle: { fontSize: 13, color: "#8a744d", padding: "6px 0" },
+  devRow: {
+    display: "flex", flexWrap: "wrap", alignItems: "center", gap: 14,
+    marginTop: 12, paddingTop: 10, borderTop: "1px solid rgba(90,70,48,0.5)",
+  },
+  devLabel: { fontSize: 10, letterSpacing: 1, color: "#7a6647" },
+  devItem: { display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: "#a08c62" },
+  devBar: { width: 62, height: 4, background: "rgba(90,70,48,0.45)", borderRadius: 2, overflow: "hidden" },
+  devNum: { fontVariantNumeric: "tabular-nums", color: "#cdb98a" },
+  devFlag: {
+    fontSize: 10, border: "1px solid #7a5a2e", borderRadius: 999, padding: "1px 8px",
+    color: "#c8a24a", background: "rgba(200,162,74,0.1)",
+  },
+  devWarn: {
+    fontSize: 10, border: "1px solid #a4432f", borderRadius: 999, padding: "1px 8px",
+    color: "#d2705a", background: "rgba(164,67,47,0.12)",
+  },
   btnRow: { display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 14 },
   btnMain: {
     fontFamily: serif, fontSize: 15, letterSpacing: "0.15em",
