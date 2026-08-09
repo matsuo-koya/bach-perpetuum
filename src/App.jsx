@@ -1011,6 +1011,107 @@ function buildBourree(st) {
 }
 
 /* ============================================================
+   対位法の射影(仕様書§5.2の「最後の関門」)
+   ------------------------------------------------------------
+   生成側で整えても偏差オペレータが再び壊すので、発音の直前で必ず通す。
+   voiceChord は前の和音からの最近接移動だけで声部を割り当てるため、
+   全数検査で平行8度38.6%・平行5度11.1%が出た(根音を2声で重複させ、
+   その2声が揃って動くのが主因)。ここで割り当てと重複音を選び直す。
+   ============================================================ */
+const ivClass = (a, b) => Math.abs(a - b) % 12;
+/* 2つの声部配置のあいだの平行5度・平行8度を数える */
+function parallelFaults(prev, cur) {
+  let n = 0;
+  const L = Math.min(prev.length, cur.length);
+  for (let i = 0; i < L; i++) {
+    for (let j = i + 1; j < L; j++) {
+      if (prev[i] === cur[i] || prev[j] === cur[j]) continue; // 保続音は平行を作らない
+      if (Math.sign(cur[i] - prev[i]) !== Math.sign(cur[j] - prev[j])) continue;
+      const a = ivClass(prev[i], prev[j]), b = ivClass(cur[i], cur[j]);
+      if (a === b && (a === 7 || a === 0)) n++;
+    }
+  }
+  return n;
+}
+/* 4声に配る音の組。第7音と導音は重複させない(限定進行音を二重に持てないため) */
+function doublingSets(ch) {
+  const pcs = ch.pcs;
+  if (pcs.length >= 4) return [[pcs[0], pcs[1], pcs[2], pcs[3]]];
+  const lt = pcOf(ch.key.tonic + 11);
+  const out = [];
+  [0, 2, 1].forEach((d) => {
+    if (pcs[d] === lt) return; // 導音の重複を避ける
+    out.push([pcs[0], pcs[1], pcs[2], pcs[d]]);
+  });
+  return out.length ? out : [[pcs[0], pcs[1], pcs[2], pcs[0]]];
+}
+function permutations(arr) {
+  if (arr.length <= 1) return [arr];
+  const seen = new Set(), out = [];
+  arr.forEach((v, i) => {
+    if (seen.has(v)) return;
+    seen.add(v);
+    const rest = arr.slice(0, i).concat(arr.slice(i + 1));
+    permutations(rest).forEach((p) => out.push([v, ...p]));
+  });
+  return out;
+}
+function projectVoicing(ch, vv, st) {
+  const prev = st.prevProjected;
+  const bass = vv.bass;
+  if (!prev) { st.prevProjected = [bass, ...vv.ups]; st.prevProjCh = ch; return vv; }
+  const pUps = prev.slice(1);
+  const prevCh = st.prevProjCh;
+  // 前が属和音なら、導音を持っていた声部は主音へ進ませる(限定進行)
+  let ltVoice = -1, ltGoal = -1;
+  if (prevCh && prevCh.f === "D") {
+    const ltPc = pcOf(prevCh.key.tonic + 11);
+    if (prevCh.pcs.includes(ltPc) && ch.pcs.includes(prevCh.key.tonic)) {
+      ltVoice = pUps.findIndex((m) => pcOf(m) === ltPc);
+      ltGoal = prevCh.key.tonic;
+    }
+  }
+  const lo = bass + 3, hi = 86;
+  let best = null;
+  doublingSets(ch).forEach((set) => {
+    permutations(set).forEach((asg) => {
+      [0, 12].forEach((lift) => {
+        const ups = [];
+        let floor = lo;
+        for (let i = 0; i < 4; i++) {
+          let m = nearestPcMidi(asg[i], Math.max(pUps[i] ?? floor, floor) + (i === 0 ? lift : 0));
+          while (m < floor) m += 12;
+          ups.push(m);
+          floor = m + 1;
+        }
+        if (ups[3] > hi) return;
+        const cur = [bass, ...ups];
+        let cost = parallelFaults(prev, cur) * 1000;
+        if (ltVoice >= 0 && pcOf(ups[ltVoice]) !== pcOf(ltGoal)) cost += 200;
+        for (let i = 0; i < 4; i++) {
+          const d = ups[i] - pUps[i];
+          // 増2度(♭6と♯7のあいだの3半音)を避ける
+          if (Math.abs(d) === 3) {
+            const t = ch.key.tonic;
+            const a = pcOf(pUps[i] - t), b = pcOf(ups[i] - t);
+            if ((a === 8 && b === 11) || (a === 11 && b === 8)) cost += 100;
+          }
+          cost += Math.abs(d); // 声部の移動量は少ないほどよい
+        }
+        // 上3声はオクターヴ以内に収める(密集配置)
+        for (let i = 2; i < 4; i++) if (ups[i] - ups[i - 1] > 12) cost += 30;
+        if (!best || cost < best.cost) best = { cost, ups };
+      });
+    });
+  });
+  if (!best) { st.prevProjected = [bass, ...vv.ups]; st.prevProjCh = ch; return vv; }
+  st.prevProjected = [bass, ...best.ups];
+  st.prevProjCh = ch;
+  st.prevUppers = best.ups; // 次の和音の出発点も射影後に合わせる
+  return { bass, ups: best.ups };
+}
+
+/* ============================================================
    偏差機関の接続(第1段階:観測のみ。素材は書き換えない)
    ------------------------------------------------------------
    サイクルは genNextPhrase の1回分 — この機関で聴き手が「また来た」と
@@ -1974,7 +2075,7 @@ export default function BachPerpetuumMobile() {
     halves.forEach((ch, hi) => {
       const t0 = time + (hi * measureSec) / 2;
       const sameChord = hi === 1 && meas.chords.length === 1;
-      const vv = sameChord && st.lastVoicing ? st.lastVoicing : voiceChord(ch, st);
+      const vv = sameChord && st.lastVoicing ? st.lastVoicing : projectVoicing(ch, voiceChord(ch, st), st);
       st.lastVoicing = vv;
       const scale = scaleOf(ch);
       // 通奏低音:四分音符
@@ -2116,7 +2217,7 @@ export default function BachPerpetuumMobile() {
     }, time);
 
     if (meas.finalChord) {
-      const vv = voiceChord(meas.chords[0], st);
+      const vv = projectVoicing(meas.chords[0], voiceChord(meas.chords[0], st), st);
       const notes = [vv.bass - 12, vv.bass, ...vv.ups];
       notes.forEach((n, i) => trigger(n, measureSec * 2.2, time + i * 0.055, 0.95));
       drawTick(notes, time + 0.3);
@@ -2135,7 +2236,7 @@ export default function BachPerpetuumMobile() {
     halves.forEach((ch, hi) => {
       const t0 = time + hi * (measureSec / 2);
       const sameChord = hi === 1 && meas.chords.length === 1;
-      const vv = sameChord && st.lastVoicing ? st.lastVoicing : voiceChord(ch, st);
+      const vv = sameChord && st.lastVoicing ? st.lastVoicing : projectVoicing(ch, voiceChord(ch, st), st);
       st.lastVoicing = vv;
       if (mode === "prelude") playPreludeHalf(ch, vv, t0, six);
       else playInventionHalf(ch, vv, t0, six, meas, st);
