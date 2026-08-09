@@ -822,9 +822,10 @@ function buildPassacaglia(st) {
   const log =
     st.pasVar === 0 ? GLOSS.passacaglia()
     : type === 5 ? GLOSS.ostTop()
-    : isJa()
-      ? { title: `第${st.pasVar}変奏:${NAMES[type]}`, body: "同一の低音主題の上で、音型・声部数・密度を変えながら建築的に積み上げていきます。" }
-      : { title: `Variation ${st.pasVar}: ${NAMES_EN[type]}`, body: "Over the same ground bass, figuration, voice count and density are rebuilt, variation upon variation." };
+    : ((vn) => lazyText(
+        () => ({ title: `第${vn}変奏:${NAMES[type]}`, body: "同一の低音主題の上で、音型・声部数・密度を変えながら建築的に積み上げていきます。" }),
+        () => ({ title: `Variation ${vn}: ${NAMES_EN[type]}`, body: "Over the same ground bass, figuration, voice count and density are rebuilt, variation upon variation." })
+      ))(st.pasVar);
   const ms = [];
   for (let m = 0; m < 4; m++) {
     const ev = [];
@@ -1226,7 +1227,11 @@ function bachOperators(getMode, getMusic) {
         if (!alt.length) return null;
         const from = plan[i], to = pick(alt);
         plan[i] = to;
-        return `${which === "bouA" ? "A" : "B"}段 第${i + 1}小節 ${DEG_ROMAN[from]} → ${DEG_ROMAN[to]}(同じ機能の代理和音)`;
+        const strain = which === "bouA" ? "A" : "B";
+        return { text: {
+          ja: `${strain}段 第${i + 1}小節 ${DEG_ROMAN[from]} → ${DEG_ROMAN[to]}(同じ機能の代理和音)`,
+          en: `Strain ${strain}, bar ${i + 1}: ${DEG_ROMAN[from]} → ${DEG_ROMAN[to]} (substitute of the same function)`,
+        } };
       },
     },
     {
@@ -1239,7 +1244,8 @@ function bachOperators(getMode, getMusic) {
         const to = pick(opts);
         st.bouPedAt = to;
         const NM = { head: "前半", tail: "後半", mid: "中間", none: "なし" };
-        return `開放弦の保続音を${NM[to]}へ`;
+        const NM_EN = { head: "the first half", tail: "the second half", mid: "the middle", none: "nowhere" };
+        return { text: { ja: `開放弦の保続音を${NM[to]}へ`, en: `Open-string pedal moves to ${NM_EN[to]}` } };
       },
     },
     {
@@ -1251,7 +1257,7 @@ function bachOperators(getMode, getMusic) {
         const opts = [0, 1, 2, 3].filter((o) => o !== st.bouTenthAt);
         const to = pick(opts);
         st.bouTenthAt = to;
-        return `10度平行の位置を4小節目ごとの第${to + 1}小節へ`;
+        return { text: { ja: `10度平行の位置を4小節目ごとの第${to + 1}小節へ`, en: `Parallel tenths move to bar ${to + 1} of every four` } };
       },
     },
     {
@@ -1261,7 +1267,8 @@ function bachOperators(getMode, getMusic) {
         const st = getMusic();
         if (!st) return null;
         st.tocArpDir = -(st.tocArpDir || 1);
-        return `減七の分散を${st.tocArpDir > 0 ? "上行" : "下行"}へ`;
+        const up = st.tocArpDir > 0;
+        return { text: { ja: `減七の分散を${up ? "上行" : "下行"}へ`, en: `Diminished-7th arpeggio turns ${up ? "upward" : "downward"}` } };
       },
     },
     {
@@ -1272,7 +1279,8 @@ function bachOperators(getMode, getMusic) {
         if (!st) return null;
         const opts = TOC_FERMATAS.map((_, i) => i).filter((i) => i !== st.tocFerm);
         st.tocFerm = pick(opts);
-        return `フェルマータの大和音を ${TOC_FERMATAS[st.tocFerm].label} へ`;
+        const lb = TOC_FERMATAS[st.tocFerm].label;
+        return { text: { ja: `フェルマータの大和音を ${lb} へ`, en: `The chord under the fermata becomes ${lb}` } };
       },
     },
     {
@@ -1283,7 +1291,8 @@ function bachOperators(getMode, getMusic) {
         if (!st) return null;
         const opts = TOC_PEDALS.map((_, i) => i).filter((i) => i !== st.tocPed);
         st.tocPed = pick(opts);
-        return `逆オルゲルプンクトの和声を ${TOC_PEDALS[st.tocPed].labels.join(" / ")} へ`;
+        const lb = TOC_PEDALS[st.tocPed].labels.join(" / ");
+        return { text: { ja: `逆オルゲルプンクトの和声を ${lb} へ`, en: `Inverted pedal point re-harmonised as ${lb}` } };
       },
     },
   ];
@@ -1361,7 +1370,7 @@ function drawRecFrame(cv, an, act, log, organ, lute) {
   if (an) {
     g.fillStyle = "#e9dcc0";
     g.font = "italic 46px Georgia, serif";
-    g.fillText(an.romans, 640, 118);
+    g.fillText(tr(an.romans), 640, 118);
     g.fillStyle = "#c8a24a";
     g.font = "24px Georgia, serif";
     g.fillText(`${barStr(an.no)} · ${an.keyN}`, 640, 158);
@@ -1374,13 +1383,13 @@ function drawRecFrame(cv, an, act, log, organ, lute) {
     g.textAlign = "left";
     g.fillStyle = "#c8a24a";
     g.font = "26px Georgia, serif";
-    g.fillText(`◆ ${log.title}`, 90, 244);
+    g.fillText(`◆ ${(log.entry || log).title}`, 90, 244);
     g.fillStyle = "#cbbd9c";
     g.font = "21px Georgia, serif";
     const maxW = 1100;
     const lines = [];
     let cur = "";
-    for (const ch of log.body || "") {
+    for (const ch of (log.entry || log).body || "") {
       if (g.measureText(cur + ch).width > maxW) { lines.push(cur); cur = ch; } else cur += ch;
       if (lines.length >= 3) break;
     }
@@ -1626,7 +1635,12 @@ const GLOSS_EN = {
   deceptive: () => ({ title: "Deceptive cadence (V7→VI)", body: "The dominant seventh resolves not to the tonic but to the sixth degree — the essential device that keeps a perpetual machine turning." }),
   modulate: (o, n, p0, p1) => ({ title: `Modulation: ${o} → ${n}`, body: `A chord shared by both keys (${p0} in the old = ${p1} in the new) serves as the hinge — the common-chord modulation that frames tonal architecture.` }),
 };
-const GLOSS = Object.fromEntries(Object.keys(GLOSS_JA).map((k) => [k, (...a) => (isJa() ? GLOSS_JA : GLOSS_EN)[k](...a)]));
+/* 解説は生成時ではなく「表示時」に言語を決める。生成は再生より先行するので、
+   ここで文字列にしてしまうと言語を切り替えても古い言語の解説が残りつづける */
+const lazyText = (ja, en) => ({ get title() { return (isJa() ? ja() : en()).title; }, get body() { return (isJa() ? ja() : en()).body; } });
+const GLOSS = Object.fromEntries(
+  Object.keys(GLOSS_JA).map((k) => [k, (...a) => lazyText(() => GLOSS_JA[k](...a), () => GLOSS_EN[k](...a))])
+);
 
 /* ============================================================
    コンポーネント
@@ -1866,9 +1880,10 @@ export default function BachPerpetuumMobile() {
     if (list.length > 600) list.splice(0, 300);
   }, []);
 
-  const pushLog = useCallback((entry, measureNo, kName) => {
-    latestLogRef.current = { title: entry.title, body: entry.body, no: measureNo, keyN: kName };
-    setLogs((l) => [{ ...entry, no: measureNo, keyN: kName, id: Math.random() }, ...l].slice(0, 60));
+  /* 第3引数は調オブジェクト。文字列で受けると言語を切り替えても古い調名が残る */
+  const pushLog = useCallback((entry, measureNo, key) => {
+    latestLogRef.current = { entry, no: measureNo, key };
+    setLogs((l) => [{ entry, no: measureNo, key, id: Math.random() }, ...l].slice(0, 60));
   }, []);
 
   /* ---------- フレーズ生成 ---------- */
@@ -2264,16 +2279,16 @@ export default function BachPerpetuumMobile() {
     const nextMeas = st.queue[0] || null;
     // 解説の先出し:次小節の解説を今の小節頭で表示(読む時間を1小節ぶん確保)
     if (nextMeas) {
-      const kNn = keyName(nextMeas.disp ? nextMeas.disp.key : nextMeas.chords[0].key);
+      const kObjN = nextMeas.disp ? nextMeas.disp.key : nextMeas.chords[0].key;
       if (nextMeas.log && !nextMeas.logShown) {
         nextMeas.logShown = true;
         const lg = nextMeas.log;
-        Tone.Draw.schedule(() => pushLog(lg, st.measureNo + 1, kNn), time);
+        Tone.Draw.schedule(() => pushLog(lg, st.measureNo + 1, kObjN), time);
       }
       if (nextMeas.log2 && !nextMeas.log2Shown) {
         nextMeas.log2Shown = true;
         const lg2 = nextMeas.log2;
-        Tone.Draw.schedule(() => pushLog(lg2, st.measureNo + 1, kNn), time);
+        Tone.Draw.schedule(() => pushLog(lg2, st.measureNo + 1, kObjN), time);
       }
     }
 
@@ -2288,8 +2303,8 @@ export default function BachPerpetuumMobile() {
         const an = { no: st.measureNo, keyN: keyName(meas.disp.key), key: meas.disp.key, romans: meas.disp.label, f: meas.disp.f, techs: meas.techs };
         analysisRef.current = an;
         setAnalysis(an);
-        if (meas.log && !meas.logShown) pushLog(meas.log, st.measureNo, keyName(meas.disp.key));
-        if (meas.log2 && !meas.log2Shown) pushLog(meas.log2, st.measureNo, keyName(meas.disp.key));
+        if (meas.log && !meas.logShown) pushLog(meas.log, st.measureNo, meas.disp.key);
+        if (meas.log2 && !meas.log2Shown) pushLog(meas.log2, st.measureNo, meas.disp.key);
         setDev(devTelRef.current);
       }, time);
       const onLute = isLuteMode(settingsRef.current.genMode);
@@ -2313,8 +2328,8 @@ export default function BachPerpetuumMobile() {
       const an = { no: st.measureNo, keyN: kN, key: meas.chords[0].key, romans, f: meas.chords[0].f, techs: meas.techs };
       analysisRef.current = an;
       setAnalysis(an);
-      if (meas.log && !meas.logShown) pushLog(meas.log, st.measureNo, kN);
-      if (meas.log2 && !meas.log2Shown) pushLog(meas.log2, st.measureNo, kN);
+      if (meas.log && !meas.logShown) pushLog(meas.log, st.measureNo, meas.chords[0].key);
+      if (meas.log2 && !meas.log2Shown) pushLog(meas.log2, st.measureNo, meas.chords[0].key);
       setDev(devTelRef.current);
     }, time);
 
@@ -2390,10 +2405,14 @@ export default function BachPerpetuumMobile() {
       (entry) => {
         // 偏差はそのまま楽典実況の一行になる(仕様書§7)
         const st2 = stRef.current;
+        const t = entry.text;
         pushLog(
-          { title: isJa() ? `偏差:${entry.op}` : `Deviation: ${entry.op}`, body: entry.text },
+          lazyText(
+            () => ({ title: `偏差:${entry.op}`, body: t && t.ja ? t.ja : String(t) }),
+            () => ({ title: `Deviation: ${entry.op}`, body: t && t.en ? t.en : String(t) })
+          ),
           st2 ? st2.measureNo : 0,
-          st2 ? keyName(st2.key) : ""
+          st2 ? st2.key : ""
         );
       },
       () => stRef.current
@@ -2406,10 +2425,10 @@ export default function BachPerpetuumMobile() {
     midiRef.current = [];
     baseRef.current = Tone.now() + 0.1;
     const isOrgan = isOrganMode(settingsRef.current.genMode);
-    pushLog(GLOSS.tuning415(), 0, keyName(stRef.current.key));
-    if (settingsRef.current.genMode === "aria") pushLog(GLOSS.aria(), 0, keyName(stRef.current.key));
-    if (isOrgan) pushLog(GLOSS.organum(), 0, keyName(stRef.current.key));
-    if (isLuteMode(settingsRef.current.genMode)) pushLog(GLOSS.lute(), 0, keyName(stRef.current.key));
+    pushLog(GLOSS.tuning415(), 0, stRef.current.key);
+    if (settingsRef.current.genMode === "aria") pushLog(GLOSS.aria(), 0, stRef.current.key);
+    if (isOrgan) pushLog(GLOSS.organum(), 0, stRef.current.key);
+    if (isLuteMode(settingsRef.current.genMode)) pushLog(GLOSS.lute(), 0, stRef.current.key);
     Tone.Transport.timeSignature = 4;
     Tone.Transport.bpm.value = settingsRef.current.bpm;
     repeatIdRef.current = Tone.Transport.scheduleRepeat(onMeasure, "1m", 0);
@@ -2565,7 +2584,7 @@ export default function BachPerpetuumMobile() {
           {analysis ? (
             <div>
               <div style={S.analysisRow}>
-                <div style={S.romanBig}>{analysis.romans}</div>
+                <div style={S.romanBig}>{tr(analysis.romans)}</div>
                 <div style={{ ...S.funcBadge, borderColor: funcColor[analysis.f], color: funcColor[analysis.f] }}>
                   {funcLabel[analysis.f]}
                 </div>
@@ -2677,7 +2696,7 @@ export default function BachPerpetuumMobile() {
                   const gm = v === "weimar" ? (wasOrgan ? settings.genMode : "toccata") : wasOrgan ? "aria" : settings.genMode;
                   setS({ era: v, genMode: gm });
                   if (stRef.current) stRef.current.queue = [];
-                  if (isOrganMode(gm) && playing && stRef.current) pushLog(GLOSS.organum(), stRef.current.measureNo, keyName(stRef.current.key));
+                  if (isOrganMode(gm) && playing && stRef.current) pushLog(GLOSS.organum(), stRef.current.measureNo, stRef.current.key);
                 }}
               >
                 <option value="weimar">{tUI("eraW")}</option>
@@ -2701,11 +2720,11 @@ export default function BachPerpetuumMobile() {
                     devTelRef.current = null;
                     setDev(null);
                   }
-                  if (v === "aria" && playing && stRef.current) pushLog(GLOSS.aria(), stRef.current.measureNo, keyName(stRef.current.key));
+                  if (v === "aria" && playing && stRef.current) pushLog(GLOSS.aria(), stRef.current.measureNo, stRef.current.key);
                   // チェンバロ↔リュートは弦そのものが違うので張り替える
                   if (swapInst && playing) {
                     buildBuffers();
-                    if (stRef.current) pushLog(isLuteMode(v) ? GLOSS.lute() : GLOSS.tuning415(), stRef.current.measureNo, keyName(stRef.current.key));
+                    if (stRef.current) pushLog(isLuteMode(v) ? GLOSS.lute() : GLOSS.tuning415(), stRef.current.measureNo, stRef.current.key);
                   }
                 }}
               >
@@ -2842,10 +2861,10 @@ export default function BachPerpetuumMobile() {
               <div key={l.id} style={S.logEntry}>
                 <div style={S.logHead}>
                   <span style={S.logNo}>{barStr(l.no)}</span>
-                  <span style={S.logKey}>{l.keyN}</span>
+                  <span style={S.logKey}>{typeof l.key === "string" ? l.key : keyName(l.key)}</span>
                 </div>
-                <div style={S.logTitle}>{l.title}</div>
-                <div style={S.logBody}>{l.body}</div>
+                <div style={S.logTitle}>{l.entry.title}</div>
+                <div style={S.logBody}>{l.entry.body}</div>
               </div>
             ))}
           </div>
