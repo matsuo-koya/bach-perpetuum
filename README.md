@@ -34,8 +34,22 @@ npm run preview # ビルド結果のプレビュー
 
 - `src/App.jsx` — アプリ本体(生成グラマー、音源合成、UI)
 - `src/main.jsx` — エントリポイント
-- `src/deviation-core.js` — 偏差機関コア(無限音楽機関シリーズ共通の「予測と偏差」制御器)。現在は**観測のみ**で接続しており、素材は書き換えません
-- `bach-perpetuum-mobile.jsx` — 単体コンポーネント版(`src/App.jsx` と同一。組み込み時は `deviation-core.js` を同じ階層に置いてください)
+- `deviation/` — 偏差機関(無限音楽機関シリーズ共通の「予測と偏差」制御器)。下記参照
+- `src/deviation-core.js` — `deviation/deviation-core.js` への参照点
+- `bach-perpetuum-mobile.jsx` — 単体コンポーネント版(`src/App.jsx` と同一。組み込み時は `deviation/deviation-core.js` を `deviation-core.js` として同じ階層に置いてください)
+
+## 偏差機関の移植資材
+
+`deviation/` はこのリポジトリ専用ではなく、無限音楽機関シリーズの他の機関へ持ち出せる形にしてあります。音響ライブラリにも本アプリにも依存しません。
+
+| ファイル | 内容 |
+|---|---|
+| `deviation-core.js` | 制御器コア v1.1(v1.0とAPI互換) |
+| `deviation-host.js` | 接続補助。構造の写し取り、可変長サイクルの束ね、トラック選定、射影の骨組み、§6.3の検証集計 |
+| `PORTING-NOTES.md` | 仕様書v1.0への追補。この移植で分かった12点を実測つきで |
+| `CHANGELOG.md` | v1.0→v1.1 の差分と理由 |
+
+移植時にいちばん効くのは `PORTING-NOTES.md` の §1 です。**距離を音符に対して定義すると制御器は逆に動きます。**
 
 ## 対位法の射影
 
