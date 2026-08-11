@@ -64,7 +64,7 @@ const TR_EN = {
   "十六分音符の走句": "Sixteenth-note runs", "掛留(シンコペーション)": "Syncopated suspensions", "主題の上声移行": "Theme in the soprano",
   "トゥッティ": "Tutti", "オスティナート": "Ostinato",
   "弱起(アウフタクト)": "Upbeat (anacrusis)", "10度平行": "Parallel tenths", "保続音(開放弦)": "Open-string pedal",
-  "ドゥーブル(装飾反復)": "Double (ornamented repeat)", "平行長調へ": "To the relative major", "主調で終止": "Cadence in the tonic",
+  "ドゥーブル(装飾反復)": "Double (ornamented repeat)", "ポジション移動": "Position shift", "平行長調へ": "To the relative major", "主調で終止": "Cadence in the tonic",
   "(上拍)": "(upbeat)", "(上拍・後半)": "(upbeat, 2nd strain)",
   "即興句(高声)": "Improvisatory flourish (high)", "即興句(低声)": "Improvisatory flourish (low)", "走句": "Run",
   "フーガ:主唱": "Fugue: Dux", "答唱(V)": "Comes (V)", "主唱(バス)": "Dux (bass)", "主題(III度調)": "Subject (rel. major)",
@@ -865,6 +865,69 @@ function buildPassacaglia(st) {
   st.queue.push(...ms);
 }
 
+/* ---------- リュートの指板 ----------
+   11コースのバロック・リュート(ニ短調調弦)。第1〜6コースは指板上、
+   第7〜11コース(ディアパゾン)は開放専用で、調に合わせて張り替える */
+const LUTE_BOARD = [65, 62, 57, 53, 50, 45]; // f′ d′ a f d A
+const LUTE_FRETS = 9;
+/* ディアパゾンは第6コースの下に音階を降りていく(奏者は調ごとに巻き替える) */
+function luteDiapasons(key) {
+  const tn = key ? key.tonic : 2;
+  const sc = [0, 2, 3, 5, 7, 8, 10].map((x) => pcOf(x + tn));
+  const out = [];
+  let m = LUTE_BOARD[5];
+  for (let i = 0; i < 5; i++) { m = stepFrom(m, -1, sc); out.push(m); }
+  return out;
+}
+/* 左手がいちど押さえられる範囲。人差指から小指まで4フレット */
+const LUTE_SPAN = 4;
+/* ポジション p のとき、その音が取れるか。開放弦とディアパゾンは左手を使わない */
+function luteReachable(m, dia, pos) {
+  for (let i = 0; i < LUTE_BOARD.length; i++) {
+    const fr = m - LUTE_BOARD[i];
+    if (fr === 0) return { course: i, fret: 0 };
+    if (fr >= pos && fr <= pos + LUTE_SPAN - 1 && fr <= LUTE_FRETS) return { course: i, fret: fr };
+  }
+  for (let i = 0; i < dia.length; i++) if (dia[i] === m) return { course: 6 + i, fret: 0, dia: true };
+  return null;
+}
+/* その音を取るのに要る最小のポジション移動。届かないなら null */
+function luteShiftFor(m, pos) {
+  let best = null;
+  for (let i = 0; i < LUTE_BOARD.length; i++) {
+    const fr = m - LUTE_BOARD[i];
+    if (fr <= 0 || fr > LUTE_FRETS) continue;
+    const lo = Math.max(1, fr - LUTE_SPAN + 1), hi = Math.min(fr, LUTE_FRETS - LUTE_SPAN + 1);
+    if (lo > hi) continue;
+    const to = Math.max(lo, Math.min(hi, pos));
+    const cost = Math.abs(to - pos);
+    if (!best || cost < best.cost) best = { pos: to, cost, course: i, fret: fr };
+  }
+  return best;
+}
+/* 開放弦として使える音(保続音に使う)。ディアパゾンは調に合わせて巻き替わる */
+function luteOpenNotes(dia) {
+  return LUTE_BOARD.concat(dia);
+}
+/* 押さえる場所を決める。ポジションを渡せばそこから動かずに済む取り方を優先する */
+function luteStop(m, dia, pos) {
+  if (pos != null) {
+    const r = luteReachable(m, dia, pos);
+    if (r) return r;
+  }
+  let best = null;
+  LUTE_BOARD.forEach((open, i) => {
+    const fr = m - open;
+    if (fr < 0 || fr > LUTE_FRETS) return;
+    if (best === null || fr < best.fret) best = { course: i, fret: fr };
+  });
+  if (best) return best;
+  // 指板を外れる低音は開放のディアパゾン。厳密に合う弦がなければ最寄りへ
+  let bi = -1, bd = 99;
+  dia.forEach((p, i) => { const d = Math.abs(p - m); if (d < bd) { bd = d; bi = i; } });
+  return bi < 0 || bd > 2 ? null : { course: 6 + bi, fret: 0, dia: true };
+}
+
 /* ============================================================
    リュート組曲のブーレ生成器 — BWV 996(ホ短調)の楽想を種とする
    2/2・弱起・二部形式(AABB)。旋律と低音を10度平行で動かし、その間に
@@ -909,7 +972,37 @@ function buildBourree(st) {
   const scale = sN;
   const topRef = 76, bassRef = 45;
   // 開放弦の保続音(ホ短調なら第5音=ロ)。旋律と低音の間で鳴り続ける
-  const pedal = nearestPcMidi(pcOf(tn + 7), 64);
+  const dia = luteDiapasons(k);
+  // 保続音は本当に開放弦であるものを選ぶ。ニ短調調弦の開放音は f d a のみなので、
+  // 主和音の構成音でいちばん近い開放弦を取る(合うものが無ければ保続音は置かない)
+  const triadPcs = [0, 3, 7].map((x) => pcOf(x + tn));
+  const openCands = luteOpenNotes(dia).filter((m) => triadPcs.includes(pcOf(m)) && m >= 45 && m <= 62);
+  // 開放弦で取れるならそれを使う。ニ短調調弦では調によっては取れない(ホ短調・ハ短調)ので、
+  // その場合は第5音を押さえて保続する — 開放弦だと言い張らずにラベルを変える
+  const pedalOpen = openCands.length
+    ? openCands.reduce((a, b) => (Math.abs(b - 59) < Math.abs(a - 59) ? b : a))
+    : null;
+  const pedal = pedalOpen != null ? pedalOpen : nearestPcMidi(pcOf(tn + 7), 59);
+  const pedalIsOpen = pedalOpen != null;
+  // 左手のポジション。ここが素材の座標系になる
+  st.bouHand = st.bouHand || 1;
+  let shifted = false;
+  /* 欲しい音を、いま手が届く音に寄せる。届かなければ音階上の近傍から探し、
+     それでも無ければポジションを移す(移動したことは技法として記録する) */
+  const reach = (want, scale) => {
+    let r = luteReachable(want, dia, st.bouHand);
+    if (r) return { m: want, fing: r };
+    for (const d of [1, -1, 2, -2, 3, -3]) {
+      const alt = stepFrom(want, d, scale);
+      r = luteReachable(alt, dia, st.bouHand);
+      if (r) return { m: alt, fing: r };
+    }
+    const sh = luteShiftFor(want, st.bouHand);
+    if (!sh) return null;
+    st.bouHand = sh.pos;
+    shifted = true;
+    return { m: want, fing: { course: sh.course, fret: sh.fret } };
+  };
   // リュートの歌う音域。はみ出したらオクターヴで折り返す(音階の所属は変わらない)
   const loM = 57, hiM = 74; // 第3コース開放a 〜 第1コース第9フレットd″
   const fit = (m) => { while (m > hiM) m -= 12; while (m < loM) m += 12; return m; };
@@ -955,7 +1048,8 @@ function buildBourree(st) {
       const mid = stepFrom(bassRoot, nextRoot > bassRoot ? 1 : -1, sN);
       bassLine.push([0, bassRoot, 8], [8, mid, 8]);
     }
-    bassLine.forEach(([o, m, d], i) => ev.push({ off: o, m, d, v: i ? 0.78 : 0.86 }));
+    bassLine.forEach(([o, m, d], i) =>
+      ev.push({ off: o, m, d, v: i ? 0.78 : 0.86, fing: luteStop(m, dia, st.bouHand) }));
 
     // --- 旋律
     let cur = prevTop == null ? fit(nearestPcMidi(pcOf(triad[2]), topRef)) : prevTop;
@@ -967,8 +1061,11 @@ function buildBourree(st) {
       while (Math.min(...raw) + shift < loM) shift += 12;
       while (Math.max(...raw) + shift > hiM) shift -= 12;
       bassLine.forEach(([o], i) => {
-        const m = raw[i] + shift;
-        ev.push({ off: o, m, d: 4, v: 0.84 });
+        const want = raw[i] + shift;
+        const r = reach(want, sN);
+        if (!r) return;
+        const m = r.m;
+        ev.push({ off: o, m, d: 4, v: 0.84, fing: luteReachable(m, dia, st.bouHand) || r.fing });
         cur = m;
       });
     } else {
@@ -983,7 +1080,10 @@ function buildBourree(st) {
             const cand = triad
               .map((t) => nearestPcMidi(pcOf(t), cur))
               .filter((x) => x !== cur && Math.abs(x - cur) <= 7);
-            m = cand.length ? cand[Math.floor(Math.random() * cand.length)] : stepFrom(cur, dir, chS);
+            // 手が届くものを優先する。届く候補があるのに動かす必要はない
+            const near = cand.filter((x) => luteReachable(x, dia, st.bouHand));
+            const pool = near.length ? near : cand;
+            m = pool.length ? pool[Math.floor(Math.random() * pool.length)] : stepFrom(cur, dir, chS);
           } else {
             // 経過音・刺繍音。音階はその小節の和音に従う(III・VIの小節に導音を混ぜない)
             const step = Math.random() < 0.78 ? 1 : 2;
@@ -995,13 +1095,22 @@ function buildBourree(st) {
           if (Math.random() < 0.22) dir = -dir;
           // 段の締めくくりは和声音に置く
           if (isLast && off + d >= 16) m = fit(nearestPcMidi(pcOf(triad[Math.random() < 0.6 ? 0 : 2]), cur));
+          // ここで指板に載せる。載らなければ音そのものを寄せる
+          const beforeShift = st.bouHand;
+          const r = reach(m, chS);
+          if (!r) { off += d; return; }
+          m = fit(r.m);
+          const fing = luteReachable(m, dia, st.bouHand) || r.fing;
+          // 移動は音の切れ目でしか起こさない。走っている最中に手は飛ばない
+          if (st.bouHand !== beforeShift && d < 4 && off > 0) st.bouHand = beforeShift;
           // ドゥーブル:反復時は4分音符を8分に割って装飾する
           if (isRepeat && d >= 4 && Math.random() < 0.6) {
-            const orn = fit(stepFrom(m, 1, chS));
-            ev.push({ off, m, d: d / 2, v: 0.8 });
-            ev.push({ off: off + d / 2, m: orn, d: d / 2, v: 0.72 });
+            const on = fit(stepFrom(m, 1, chS));
+            const of2 = luteReachable(on, dia, st.bouHand);
+            ev.push({ off, m, d: d / 2, v: 0.8, fing });
+            if (of2) ev.push({ off: off + d / 2, m: on, d: d / 2, v: 0.72, fing: of2 });
           } else {
-            ev.push({ off, m, d, v: 0.84 });
+            ev.push({ off, m, d, v: 0.84, fing });
           }
           cur = m;
           off += d;
@@ -1016,12 +1125,14 @@ function buildBourree(st) {
       : st.bouPedAt === "tail" ? bi >= plan.length - 4
       : st.bouPedAt === "mid" ? bi >= 2 && bi < 6
       : (sec < 2 && bi < 4) || (sec >= 2 && bi >= plan.length - 4);
-    if (usePedal) {
-      for (let i = 1; i < 8; i += 2) ev.push({ off: i * 2, m: pedal, d: 2, v: 0.5 });
-      techs.push("保続音(開放弦)");
+    if (usePedal && pedal != null) {
+      const pf = luteStop(pedal, dia, st.bouHand);
+      for (let i = 1; i < 8; i += 2) ev.push({ off: i * 2, m: pedal, d: 2, v: 0.5, fing: pf });
+      techs.push(pedalIsOpen ? "保続音(開放弦)" : "保続音(押弦)");
     }
     if (tenths) techs.push("10度平行");
     if (isRepeat) techs.push("ドゥーブル(装飾反復)");
+    if (shifted) { techs.push("ポジション移動"); shifted = false; }
     if (isLast) techs.push(sec < 2 ? "平行長調へ" : "主調で終止");
 
     const F = deg === 0 || deg === 5 ? "T" : deg === 4 || deg === 6 ? "D" : "S";
@@ -2313,7 +2424,7 @@ export default function BachPerpetuumMobile() {
         const dur = Math.max(ev.d, 1) * six * 0.98;
         if (onLute) trigger(ev.m, dur, time + ev.off * six, ev.v ?? 0.8);
         else organTrigger(ev.m, dur, time + ev.off * six, ev.v ?? 0.8, !!ev.ped);
-        tickMap[ev.off] = [...(tickMap[ev.off] || []), { m: ev.m, man: ev.ped ? 0 : ev.man ?? 1 }];
+        tickMap[ev.off] = [...(tickMap[ev.off] || []), { m: ev.m, man: ev.ped ? 0 : ev.man ?? 1, fing: ev.fing }];
       });
       Object.keys(tickMap).forEach((kk) => drawTick(tickMap[kk], time + kk * six));
       if (meas.finalOrgan) {
@@ -2892,34 +3003,6 @@ function silentAudioEl() {
 }
 
 /* ---------- 鍵盤canvas描画(SVG/Reactを経由しない低遅延パス) ---------- */
-/* ---------- リュートの指板 ----------
-   11コースのバロック・リュート(ニ短調調弦)。第1〜6コースは指板上、
-   第7〜11コース(ディアパゾン)は開放専用で、調に合わせて張り替える */
-const LUTE_BOARD = [65, 62, 57, 53, 50, 45]; // f′ d′ a f d A
-const LUTE_FRETS = 9;
-/* ディアパゾンは第6コースの下に音階を降りていく(奏者は調ごとに巻き替える) */
-function luteDiapasons(key) {
-  const tn = key ? key.tonic : 2;
-  const sc = [0, 2, 3, 5, 7, 8, 10].map((x) => pcOf(x + tn));
-  const out = [];
-  let m = LUTE_BOARD[5];
-  for (let i = 0; i < 5; i++) { m = stepFrom(m, -1, sc); out.push(m); }
-  return out;
-}
-/* 押さえる場所を決める。指板上ではいちばん低いポジション(=高いコース)を取る */
-function luteStop(m, dia) {
-  let best = null;
-  LUTE_BOARD.forEach((open, i) => {
-    const fr = m - open;
-    if (fr < 0 || fr > LUTE_FRETS) return;
-    if (best === null || fr < best.fret) best = { course: i, fret: fr };
-  });
-  if (best) return best;
-  // 指板を外れる低音は開放のディアパゾン。厳密に合う弦がなければ最寄りへ
-  let bi = -1, bd = 99;
-  dia.forEach((p, i) => { const d = Math.abs(p - m); if (d < bd) { bd = d; bi = i; } });
-  return bi < 0 || bd > 2 ? null : { course: 6 + bi, fret: 0, dia: true };
-}
 /* フランス式タブラチュアの音位記号(a=開放、b=第1フレット…。jは使わない) */
 const LUTE_TAB = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "k"];
 function drawLute(g, act, key, x0, y0, w, h, big) {
@@ -2978,7 +3061,9 @@ function drawLute(g, act, key, x0, y0, w, h, big) {
   // 鳴っている音。押さえた位置にタブラチュアの音位記号を置く
   g.textAlign = "center";
   items.forEach((it) => {
-    const s = luteStop(it.m, dia);
+    // 生成器が決めた運指をそのまま描く。表示のために解き直すと、
+    // 実際には弾けない場所が絵になってしまう
+    const s = it.fing || luteStop(it.m, dia);
     if (!s) return;
     const y = cy(s.course);
     const x = s.fret === 0 ? nut - fw * 0.28 : nut + (s.fret - 0.5) * fw;
