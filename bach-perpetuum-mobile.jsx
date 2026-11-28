@@ -143,7 +143,7 @@ const CH_MIN = {
   III: { iv: [3, 7, 10], b: 3, f: "T" },
   iv: { iv: [5, 8, 0], b: 5, f: "S" }, iv6: { iv: [5, 8, 0], b: 8, f: "S" },
   v6: { iv: [7, 10, 2], b: 10, f: "D" },
-  V: { iv: [7, 11, 2], b: 7, f: "D" }, V7: { iv: [7, 11, 2, 5], b: 7, f: "D" },
+  V: { iv: [7, 11, 2], b: 7, f: "D" }, V6: { iv: [7, 11, 2], b: 11, f: "D" }, V7: { iv: [7, 11, 2, 5], b: 7, f: "D" },
   VI: { iv: [8, 0, 3], b: 8, f: "T" }, VII: { iv: [10, 2, 5], b: 10, f: "S" },
   "I#": { iv: [0, 4, 7], b: 0, f: "T" },
 };
@@ -421,6 +421,15 @@ function chromPhrase(k) {
 const ORGAN_MODES = ["toccata", "chorale", "passacaglia"];
 const isOrganMode = (gm) => ORGAN_MODES.includes(gm);
 const isLuteMode = (gm) => gm === "bourree";
+
+/* 起動時の様式。いつもトッカータから始まらないよう、7つの様式から無作為に選ぶ。
+   オルガンの様式はヴァイマル、それ以外はケーテンかライプツィヒ（様式の選択肢と同じ組み合わせ） */
+const START_MODES = [...ORGAN_MODES, "aria", "prelude", "invention", "bourree"]; // genMode の全種類
+function randomStart() {
+  const genMode = START_MODES[Math.floor(Math.random() * START_MODES.length)];
+  const era = isOrganMode(genMode) ? "weimar" : Math.random() < 0.5 ? "koethen" : "leipzig"; // weimar | koethen | leipzig
+  return { genMode, era };
+}
 
 /* ============================================================
    トッカータとフーガ(ヴァイマル期・オルガン)生成器
@@ -1759,8 +1768,8 @@ const GLOSS = Object.fromEntries(
 export default function BachPerpetuumMobile() {
   const [playing, setPlaying] = useState(false);
   const [ending, setEnding] = useState(false);
-  const [settings, setSettings] = useState({
-    genMode: "toccata", // toccata | chorale | passacaglia | aria | prelude | invention
+  const [settings, setSettings] = useState(() => ({
+    ...randomStart(), // 起動のたびに様式を変える（時代もそれに合わせる）
     tempId: "werck3",
     aFreq: 415,
     bpm: 66,
@@ -1770,7 +1779,6 @@ export default function BachPerpetuumMobile() {
     stop4: false,
     lute: false,
     air: 0.55,
-    era: "weimar", // weimar | koethen | leipzig
     vol: 1.0,
     orgP8: true,
     orgO4: true,
@@ -1778,7 +1786,7 @@ export default function BachPerpetuumMobile() {
     orgPed: true,
     recDelay: 1.16, // 録画A/V補正(実測値)
     lang: "ja", // 表示言語 ja | en
-  });
+  }));
   const [analysis, setAnalysis] = useState(null);
   const [dev, setDev] = useState(null); // 偏差機関のテレメトリ
   const [logs, setLogs] = useState([]);
